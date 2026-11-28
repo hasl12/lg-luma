@@ -623,6 +623,9 @@ pub fn scene(state: &State, assets: &Assets, now: OffsetDateTime) -> Scene {
     if matches!(state.overlay, Some(Overlay::Inputs | Overlay::Settings)) {
         corner_menu(&mut out, state, assets);
     }
+    if matches!(state.overlay, Some(Overlay::Sound)) {
+        sound_menu(&mut out, state, assets);
+    }
     if let Some(
         overlay @ (Overlay::Options { .. }
         | Overlay::UpdateConfirmation { .. }
@@ -679,6 +682,7 @@ pub fn scene(state: &State, assets: &Assets, now: OffsetDateTime) -> Scene {
             Overlay::SystemKeyboard
             | Overlay::Recents { .. }
             | Overlay::Inputs
+            | Overlay::Sound
             | Overlay::Settings => {}
         }
         if !matches!(
@@ -741,7 +745,9 @@ fn header(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateTime) 
         .iter()
         .filter(|input| state.preferences.input_visible(input))
         .collect();
-    let available = 1836. - clock_width - 32. - 84.;
+    let sound = sound_pill(state, assets, clock_width);
+    let available =
+        1836. - clock_width - 32. - 84. - sound.as_ref().map_or(0., |(rect, ..)| rect.w + 16.);
     let max_width = ((available - inputs.len().saturating_sub(1) as f32 * 10.)
         / inputs.len().max(1) as f32)
         .min(240.);
@@ -797,6 +803,31 @@ fn header(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateTime) 
         out.control(target, rect, false);
         x += width + 10.;
     }
+    if let Some((rect, icon, label, style)) = sound {
+        let focused = state.focus == Target::SoundOutput;
+        out.pill(rect, focused, false);
+        let foreground = if focused { c(0x242424, 1.) } else { WHITE };
+        out.icon(
+            assets,
+            icon,
+            Rect::new(rect.x + 14., 68., 24., 24.),
+            foreground,
+        );
+        let label_height = style.size * style.line_height;
+        out.text(
+            label,
+            Rect::new(
+                rect.x + 48.,
+                rect.y + (rect.h - label_height) / 2.,
+                rect.w - 66.,
+                label_height,
+            ),
+            style,
+            foreground,
+            false,
+        );
+        out.control(Target::SoundOutput, rect, false);
+    }
     let (target, rect, label) = (
         Target::SettingsMenu,
         Rect::new(1836. - clock_width, 48., clock_width, 64.),
@@ -819,6 +850,80 @@ fn header(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateTime) 
         true,
     );
     out.control(target, rect, false);
+}
+
+/// The header's sound output pill, left of the clock: its rect, icon and fitted label.
+fn sound_pill(
+    state: &State,
+    assets: &Assets,
+    clock_width: f32,
+) -> Option<(Rect, &'static str, String, TextStyle)> {
+    if !state.sound_visible() {
+        return None;
+    }
+    let label = state.sound.current_label(state.preferences.language);
+    let (label, style) = assets.fit_line(&label, text(20.8, 550, -0.02), 220., 14.);
+    let width = assets.width(&label, style).min(220.) + 66.;
+    Some((
+        Rect::new(1836. - clock_width - 16. - width, 56., width, 48.),
+        state.sound.current_icon(),
+        label,
+        style,
+    ))
+}
+
+/// Floating choices under the sound pill, with the playing output checked.
+fn sound_menu(out: &mut Scene, state: &State, assets: &Assets) {
+    let language = state.preferences.language;
+    // The header has already placed the pill; open the menu under it.
+    let anchor = out
+        .controls
+        .iter()
+        .find(|control| control.target == Target::SoundOutput)
+        .map_or(1496., |control| control.rect.x);
+    let width = 400.;
+    let x = anchor.min(1836. - width);
+    let active = state.sound.active();
+    let choices = &state.preferences.sound_outputs;
+    let panel = Rect::new(x, 132., width, choices.len() as f32 * 84. - 12.);
+    out.controls.clear();
+    out.modal = Some(panel);
+    for (index, id) in choices.iter().enumerate() {
+        let target = Target::SoundChoice(id.clone());
+        let rect = Rect::new(panel.x, panel.y + index as f32 * 84., panel.w, 72.);
+        out.shadow(rect, 28., 24., 8., 0.24);
+        let focused = state.focus == target;
+        out.draw.push(Draw::Glass(
+            rect,
+            28.,
+            c(if focused { 0xe5ebf0 } else { 0x202020 }, 0.96),
+        ));
+        let foreground = if focused { c(0x242424, 1.) } else { WHITE };
+        out.icon(
+            assets,
+            crate::sound::icon(id),
+            Rect::new(rect.x + 20., rect.y + 22., 28., 28.),
+            foreground,
+        );
+        let label = state.sound.label(id, language);
+        let (label, style) = assets.fit_line(&label, text(22., 550, -0.02), rect.w - 124., 18.);
+        out.text(
+            label,
+            Rect::new(rect.x + 68., rect.y + 22., rect.w - 124., 32.),
+            style,
+            foreground,
+            false,
+        );
+        if active.as_deref() == Some(id.as_str()) {
+            out.icon(
+                assets,
+                "check",
+                Rect::new(rect.x + rect.w - 48., rect.y + 24., 24., 24.),
+                foreground,
+            );
+        }
+        out.control(target, rect, false);
+    }
 }
 
 fn corner_menu(out: &mut Scene, state: &State, assets: &Assets) {
@@ -3214,6 +3319,7 @@ fn settings_sidebar(out: &mut Scene, state: &State, assets: &Assets) {
             let sub = match &state.subpage {
                 Some(Subpage::Market(kind)) => language.t(kind.key()),
                 Some(Subpage::Trakt) => language.t("trakt"),
+                Some(Subpage::SoundOutputs) => language.t("soundOutput"),
                 Some(Subpage::Greeting) => language.t("greeting"),
                 Some(Subpage::Weather) => language.t("weather"),
                 Some(Subpage::Shortcuts) => language.t("shortcuts"),
@@ -3303,6 +3409,7 @@ fn settings_content(out: &mut Scene, state: &State, assets: &Assets) {
             Subpage::WeatherLocation
                 | Subpage::Market(_)
                 | Subpage::Trakt
+                | Subpage::SoundOutputs
                 | Subpage::Weather
                 | Subpage::WeatherStyle
                 | Subpage::WeatherIcons
@@ -3316,6 +3423,7 @@ fn settings_content(out: &mut Scene, state: &State, assets: &Assets) {
             match subpage {
                 Subpage::Market(kind) => market_settings(out, state, assets, *kind),
                 Subpage::Trakt => trakt_settings(out, state, assets),
+                Subpage::SoundOutputs => sound_settings(out, state, assets),
                 Subpage::WeatherLocation => location_settings(out, state, assets),
                 Subpage::Weather => weather_settings(out, state, assets),
                 Subpage::WeatherStyle => weather_style_settings(out, state, assets),
@@ -3482,7 +3590,8 @@ fn settings_content(out: &mut Scene, state: &State, assets: &Assets) {
             | Subpage::Clock
             | Subpage::AppDrawer
             | Subpage::Market(_)
-            | Subpage::Trakt => {
+            | Subpage::Trakt
+            | Subpage::SoundOutputs => {
                 unreachable!()
             }
             Subpage::WidgetPosition(_) => unreachable!(),
@@ -4010,6 +4119,27 @@ fn inputs_settings(out: &mut Scene, state: &State, assets: &Assets) {
         );
         y += 36.;
     }
+    let current = if state.sound_loaded {
+        state.sound.current_label(language)
+    } else {
+        String::new()
+    };
+    row(
+        out,
+        state,
+        assets,
+        Row {
+            target: Target::SoundSettings,
+            rect: Rect::new(640., y, 1120., 90.7),
+            title: language.t("soundOutput"),
+            icon: Some("volume"),
+            value: (!current.is_empty()).then_some(current.as_str()),
+            description: Some(language.t("soundSettingsHelp")),
+            selected: false,
+            chevron: true,
+        },
+    );
+    y += 102.7;
     row(
         out,
         state,
@@ -4029,6 +4159,65 @@ fn inputs_settings(out: &mut Scene, state: &State, assets: &Assets) {
             chevron: false,
         },
     );
+}
+
+/// Settings → Inputs → Sound output: which outputs the launcher's header can switch between.
+fn sound_settings(out: &mut Scene, state: &State, assets: &Assets) {
+    let language = state.preferences.language;
+    let s = state.scroll;
+    let active = state.sound.active();
+    let choices = state.sound_settings_choices();
+    for (index, id) in choices.iter().enumerate() {
+        let shown = state.preferences.sound_outputs.contains(id);
+        let label = state.sound.label(id, language);
+        let status = if active.as_deref() == Some(id.as_str()) {
+            Some(language.t("soundPlaying"))
+        } else if crate::sound::bluetooth_address(id).is_some() {
+            Some(match state.sound.device(id) {
+                Some(device) if device.connected => language.t("soundConnected"),
+                Some(_) => language.t("soundDisconnected"),
+                None => language.t("soundNotPaired"),
+            })
+        } else {
+            None
+        };
+        row(
+            out,
+            state,
+            assets,
+            Row {
+                target: Target::SoundToggle(id.clone()),
+                rect: Rect::new(640., 164.8 + index as f32 * 102.7 - s, 1120., 90.7),
+                title: &label,
+                icon: Some(crate::sound::icon(id)),
+                value: Some(language.t(if shown { "stateOn" } else { "stateOff" })),
+                description: status,
+                selected: false,
+                chevron: false,
+            },
+        );
+    }
+    let top = 164.8 + choices.len() as f32 * 102.7 + 8. - s;
+    let mut notes = vec![language.t("soundLauncherHelp")];
+    if state.sound_loaded && state.sound.devices.is_empty() {
+        notes.push(language.t("soundNoDevices"));
+    }
+    if !state.sound_loaded {
+        notes.push(language.t("soundUnavailable"));
+    }
+    let style = text(18., 400, 0.).leading(1.45);
+    let mut y = top + 16.;
+    for note in notes {
+        let height = assets.lines(note, style, 1072.) as f32 * style.size * style.line_height;
+        out.text(
+            note,
+            Rect::new(664., y, 1072., height),
+            style,
+            c(0xf5f5f5, 0.72),
+            false,
+        );
+        y += height + 12.;
+    }
 }
 
 fn widget_position_settings(out: &mut Scene, state: &State, assets: &Assets, widget: HomeWidget) {

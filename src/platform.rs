@@ -246,6 +246,9 @@ pub enum Request {
         generation: u64,
         command: crate::recents::Command,
     },
+    /// Read the sound output and paired Bluetooth audio devices.
+    RefreshSound,
+    SetSound(crate::sound::Switch),
 }
 pub enum Response {
     Inventory(Result<(Inventory, Option<String>), String>),
@@ -263,6 +266,8 @@ pub enum Response {
         command: crate::recents::Command,
         result: Result<Option<Vec<crate::recents::Entry>>, String>,
     },
+    Sound(Result<crate::sound::Status, String>),
+    SoundSet(Result<(), String>),
 }
 
 pub struct Platform {
@@ -302,6 +307,7 @@ impl Platform {
         }
         thread::spawn(move || {
             let mut desktop_inventory = demo_inventory();
+            let mut desktop_sound = crate::sound::demo();
             let mut storage = usb::Storage::default();
             let mut desktop_recents = if webos {
                 vec![]
@@ -343,6 +349,18 @@ impl Platform {
                         inventory(&mut storage)
                     } else {
                         Ok((desktop_inventory.clone(), None))
+                    }),
+                    Request::RefreshSound => Response::Sound(if webos {
+                        sound_status()
+                    } else {
+                        Ok(desktop_sound.clone())
+                    }),
+                    Request::SetSound(switch) => Response::SoundSet(if webos {
+                        sound_set(switch)
+                    } else {
+                        // Desktop preview: an in-memory TV, never a real service.
+                        desktop_sound.apply(&switch);
+                        Ok(())
                     }),
                     Request::RefreshInputs => Response::Inputs(if webos {
                         input_inventory(&mut storage)
@@ -682,6 +700,53 @@ fn inventory_read_with_payload(uri: &str, field: &str, payload: Value) -> Result
         eprintln!("Luma TV inventory: {error}");
         error
     })
+}
+
+/// Sound output from the settings service and paired audio devices from the Bluetooth service.
+/// A Bluetooth failure leaves the device list empty rather than hiding the output.
+fn sound_status() -> Result<crate::sound::Status, String> {
+    let settings = inventory_read_with_payload(
+        "luna://com.webos.settingsservice/getSystemSettings",
+        "settings",
+        json!({"category": "sound", "keys": ["soundOutput"]}),
+    )?;
+    let output = crate::sound::parse_output(&settings).ok_or("Invalid sound output reply")?;
+    let devices = inventory_read(
+        "luna://com.webos.service.bluetooth2/device/getStatus",
+        "devices",
+    )
+    .map(|devices| crate::sound::parse_devices(&devices))
+    .unwrap_or_default();
+    Ok(crate::sound::Status { output, devices })
+}
+
+/// Fixed service calls with validated values only (wired outputs or a checked MAC address).
+fn sound_set(switch: crate::sound::Switch) -> Result<(), String> {
+    let accepted = |uri: &str, payload: Value| {
+        let accepted = inventory_read_with_payload(uri, "returnValue", payload)?;
+        if accepted.as_bool() == Some(true) {
+            Ok(())
+        } else {
+            Err(format!("{uri}: the TV refused the request"))
+        }
+    };
+    let output = match switch {
+        crate::sound::Switch::Wired(output) => output,
+        crate::sound::Switch::Bluetooth { address, connect } => {
+            let address = crate::sound::address(&address).ok_or("Invalid Bluetooth address")?;
+            if connect {
+                accepted(
+                    "luna://com.webos.service.bluetooth2/a2dp/connect",
+                    json!({"address": address}),
+                )?;
+            }
+            crate::sound::BLUETOOTH
+        }
+    };
+    accepted(
+        "luna://com.webos.settingsservice/setSystemSettings",
+        json!({"category": "sound", "settings": {"soundOutput": output}}),
+    )
 }
 
 pub fn read_app_icons(source: &app_artwork::Source) -> Result<Vec<Vec<u8>>, String> {

@@ -31,6 +31,7 @@ mod renderer;
 #[path = "scroll-preview.rs"]
 mod scroll_preview;
 mod sdl_events;
+mod sound;
 mod state;
 mod storage;
 mod text_rendering;
@@ -406,6 +407,7 @@ fn effects(
             Effect::UpdateDownload(release) => updates.request(update::Request::Download(release)),
             Effect::Quit => return false,
             Effect::Uninstall(id) => platform.send(Request::Uninstall(id)),
+            Effect::SetSound(switch) => platform.send(Request::SetSound(switch)),
             Effect::DeleteWallpaper(id) => {
                 wallpapers.delete(id, state.preferences.background.clone())
             }
@@ -1449,6 +1451,8 @@ fn run() -> Result<(), String> {
                         initial_focus = false;
                     }
                 }
+                Response::Sound(result) => state.sound_response(result),
+                Response::SoundSet(result) => state.sound_set_response(result),
                 Response::Inputs(result) => {
                     if let Err(error) = input_refresh.completed(Instant::now(), result) {
                         eprintln!("Luma input refresh: {error}");
@@ -2143,6 +2147,11 @@ fn run() -> Result<(), String> {
         }
         if input_refresh.due(Instant::now(), inputs_active) {
             platform.send(Request::RefreshInputs);
+        }
+        // Sound output: read while the header control or the Settings page shows it.
+        let sound_active = visible && (!webos || focused) && state.sound_shown();
+        if state.sound_refresh.due(Instant::now(), sound_active) {
+            platform.send(Request::RefreshSound);
         }
         weather_tick(
             &mut state,

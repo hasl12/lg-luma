@@ -541,6 +541,9 @@ pub struct Preferences {
     pub input_modes: BTreeMap<String, InputMode>,
     /// Custom names by input app ID; the TV's port and label stay visible as detail.
     pub input_names: BTreeMap<String, String>,
+    /// Sound outputs the launcher can switch between, in order: wired output names or
+    /// `bt:<address>` for a paired Bluetooth audio device. Empty hides the header control.
+    pub sound_outputs: Vec<String>,
     /// Bundled input icon overrides by input app ID; absent means automatic detection.
     pub input_icons: BTreeMap<String, String>,
     #[serde(deserialize_with = "crate::weather::deserialize_enabled")]
@@ -603,6 +606,7 @@ impl Default for Preferences {
             input_modes: BTreeMap::new(),
             input_names: BTreeMap::new(),
             input_icons: BTreeMap::new(),
+            sound_outputs: vec![],
             show_weather: true,
             weather_location: None,
             temperature_unit: Unit::Celsius,
@@ -996,6 +1000,7 @@ impl Preferences {
     }
 
     pub fn sanitize(&mut self) {
+        crate::sound::sanitize(&mut self.sound_outputs);
         if self.weather_style == WeatherStyle::NoIcon {
             self.weather_style = WeatherStyle::Standard;
             self.weather_icons = WeatherIconStyle::None;

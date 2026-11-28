@@ -175,6 +175,26 @@ and is rejected on TV. `xvfb-run -a pnpm test:markets` checks both widgets, edit
 currency, persistence, delayed timestamps, failures, bounded replies and redirect refusal.
 CI runs this as its own isolated smoke suite. Tests never call public market feeds.
 
+### Sound output switching
+
+Settings → Inputs → Sound output lists the TV speaker, HDMI ARC, optical output and every paired
+Bluetooth device with an A2DP sink (headphones, speakers; remotes are left out). Each row turns
+the output on or off in the Home header menu; the choices are saved in `sound_outputs` as wired
+output names or `bt:<address>`, sanitized on load. With at least one choice, the header shows a
+pill left of the clock with the playing output, and OK opens the menu with it checked.
+
+`src/sound.rs` models and validates the data; the platform worker reads and switches through the
+same root `luna-send` path as the input inventory (Homebrew Channel exec): `soundOutput` from
+`com.webos.settingsservice/getSystemSettings` (category `sound`) and paired devices from
+`com.webos.service.bluetooth2/device/getStatus`. Bluetooth audio reports `bt_soundbar`, so the
+playing device is the one with `a2dp` in `connectedProfiles`; with several connected, the pill
+says Bluetooth. Switching writes `soundOutput` with `setSystemSettings`
+(`com.webos.service.apiadapter/audio/changeSoundOutput` moved output to the TV speaker but not
+back to Bluetooth on webOS 10.3.1). A device that is paired but not connected is first connected
+with `com.webos.service.bluetooth2/a2dp/connect`; that step has not been verified on a TV. The
+status is read every five seconds while the pill, its menu or Settings → Inputs is shown, and
+again after a switch. Desktop previews use an in-memory TV and never call services.
+
 ### Trakt continue-watching widget
 
 The widget exists only when the build sets `LUMA_TRAKT_CLIENT_ID` (read with `option_env!` at

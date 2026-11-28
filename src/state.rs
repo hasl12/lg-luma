@@ -63,6 +63,12 @@ pub enum Target {
     MarketCurrency,
     TraktItem(usize),
     TraktAccount,
+    /// Header control showing the playing sound output.
+    SoundOutput,
+    SoundChoice(String),
+    /// Settings → Inputs row that opens the sound output page.
+    SoundSettings,
+    SoundToggle(String),
     Nav(usize),
     InputsMenu,
     SettingsMenu,
@@ -181,6 +187,7 @@ pub enum Overlay {
     WidgetOptions { cell: usize },
     WidgetCatalog { cell: usize, restore: Target },
     TraktLogin,
+    Sound,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -188,6 +195,7 @@ pub enum Subpage {
     Market(HomeWidget),
     WidgetPosition(HomeWidget),
     Trakt,
+    SoundOutputs,
     Greeting,
     DateFormat,
     Weather,
@@ -241,6 +249,7 @@ pub enum Effect {
         params: serde_json::Value,
     },
     Uninstall(String),
+    SetSound(crate::sound::Switch),
     DeleteWallpaper(String),
     Recent {
         generation: u64,
@@ -265,6 +274,10 @@ pub struct State {
     pub extra_weather: Vec<weather::Weather>,
     pub markets: crate::markets::Markets,
     pub trakt: crate::trakt::Trakt,
+    pub sound: crate::sound::Status,
+    /// The sound status has been read at least once.
+    pub sound_loaded: bool,
+    pub sound_refresh: crate::sound::Refresh,
     pub page: Page,
     pub focus: Target,
     pub inventory: Inventory,
@@ -370,6 +383,9 @@ impl State {
             weather: weather::Weather::default(),
             markets: crate::markets::Markets::default(),
             trakt: crate::trakt::Trakt::default(),
+            sound: crate::sound::Status::default(),
+            sound_loaded: false,
+            sound_refresh: crate::sound::Refresh::default(),
             active_weather: HomeWidget::Weather,
             widget_position_cell: 0,
             extra_weather: (0..HOME_GRID_CELLS)
@@ -1081,6 +1097,62 @@ impl State {
         }
     }
 
+    /// The header shows the sound output control once a choice is enabled.
+    pub fn sound_visible(&self) -> bool {
+        !self.preferences.sound_outputs.is_empty()
+    }
+
+    /// Whether the sound status should be read now: shown in the header or in Settings.
+    pub fn sound_shown(&self) -> bool {
+        (self.page == Page::Home && self.sound_visible())
+            || matches!(self.overlay, Some(Overlay::Sound))
+            || (self.page == Page::Settings && self.section == INPUTS_SECTION)
+    }
+
+    /// Choices for the header menu, in the saved order.
+    pub fn sound_choices(&self) -> Vec<Target> {
+        self.preferences
+            .sound_outputs
+            .iter()
+            .map(|id| Target::SoundChoice(id.clone()))
+            .collect()
+    }
+
+    /// Every output the settings page lists: wired outputs, paired devices, and saved devices
+    /// that are no longer paired (so they can still be removed).
+    pub fn sound_settings_choices(&self) -> Vec<String> {
+        let mut choices = self.sound.choices();
+        for id in &self.preferences.sound_outputs {
+            if !choices.contains(id) {
+                choices.push(id.clone());
+            }
+        }
+        choices
+    }
+
+    pub fn sound_response(&mut self, result: Result<crate::sound::Status, String>) {
+        self.sound_refresh.completed(Instant::now(), result.is_ok());
+        match result {
+            Ok(status) => {
+                if status != self.sound || !self.sound_loaded {
+                    self.sound = status;
+                    self.sound_loaded = true;
+                    self.dirty = true;
+                }
+            }
+            Err(error) => eprintln!("Luma sound output: {error}"),
+        }
+    }
+
+    pub fn sound_set_response(&mut self, result: Result<(), String>) {
+        if let Err(error) = result {
+            eprintln!("Luma sound output: {error}");
+            self.notify(self.preferences.language.t("soundSwitchError"));
+        }
+        self.sound_refresh.invalidate(Instant::now());
+        self.dirty = true;
+    }
+
     pub fn reconcile_focus(&mut self) {
         if self.page == Page::Home {
             self.scroll_favorites(0.);
@@ -1454,6 +1526,10 @@ impl State {
                 Target::WidgetCell(self.preferences.widget_position(widget).cell())
             }
             Some(Subpage::Trakt) => Target::WidgetCell(self.preferences.trakt.position.cell()),
+            Some(Subpage::SoundOutputs) => {
+                self.section = INPUTS_SECTION;
+                Target::SoundSettings
+            }
             Some(Subpage::Greeting) => {
                 Target::WidgetCell(self.preferences.greeting_position.cell())
             }
@@ -1608,8 +1684,13 @@ impl State {
             self.widget_position_cell = next;
             return vec![];
         }
-        if matches!(self.overlay, Some(Overlay::Inputs | Overlay::Settings)) {
-            let targets: Vec<_> = if matches!(self.overlay, Some(Overlay::Inputs)) {
+        if matches!(
+            self.overlay,
+            Some(Overlay::Inputs | Overlay::Settings | Overlay::Sound)
+        ) {
+            let targets: Vec<_> = if matches!(self.overlay, Some(Overlay::Sound)) {
+                self.sound_choices()
+            } else if matches!(self.overlay, Some(Overlay::Inputs)) {
                 self.inventory
                     .inputs
                     .iter()
@@ -1699,7 +1780,7 @@ impl State {
             }
             if matches!(
                 self.focus,
-                Target::Input(_) | Target::InputsMenu | Target::SettingsMenu
+                Target::Input(_) | Target::InputsMenu | Target::SettingsMenu | Target::SoundOutput
             ) {
                 let mut targets: Vec<_> = self
                     .inventory
@@ -1708,6 +1789,9 @@ impl State {
                     .filter(|input| self.preferences.input_visible(input))
                     .map(|input| Target::Input(input.id.clone()))
                     .collect();
+                if self.sound_visible() {
+                    targets.push(Target::SoundOutput);
+                }
                 targets.push(Target::SettingsMenu);
                 let index = targets
                     .iter()
@@ -2020,6 +2104,8 @@ impl State {
                 Target::TileEditor
                     | Target::Tile(_)
                     | Target::InputMode(_)
+                    | Target::SoundSettings
+                    | Target::SoundToggle(_)
                     | Target::WeatherLocation
                     | Target::WeatherTemperature
                     | Target::WeatherStyle
@@ -2039,6 +2125,7 @@ impl State {
                     | Target::Widget(_)
                     | Target::MoveWidget(_)
                     | Target::InputMode(_)
+                    | Target::SoundSettings
                     | Target::WeatherLocation
                     | Target::WeatherTemperature
                     | Target::WeatherStyle
@@ -2064,6 +2151,13 @@ impl State {
                     .inputs
                     .first()
                     .is_some_and(|input| &input.id == id)
+            {
+                self.focus(Target::SettingsMenu, controls);
+                return vec![];
+            }
+            if let Target::SoundToggle(id) = &self.focus
+                && matches!(direction, Direction::Up)
+                && self.sound_settings_choices().first() == Some(id)
             {
                 self.focus(Target::SettingsMenu, controls);
                 return vec![];
@@ -2772,6 +2866,53 @@ impl State {
         }
         match self.focus.clone() {
             Target::Nav(index) => self.open(if index == 2 { 0 } else { index }),
+            Target::SoundOutput => {
+                let choices = self.sound_choices();
+                if choices.is_empty() {
+                    return vec![];
+                }
+                self.overlay = Some(Overlay::Sound);
+                let active = self.sound.active().map(Target::SoundChoice);
+                self.focus = active
+                    .filter(|target| choices.contains(target))
+                    .unwrap_or_else(|| choices[0].clone());
+                self.pressed = None;
+                self.sound_refresh.invalidate(Instant::now());
+            }
+            Target::SoundChoice(id) => {
+                self.overlay = None;
+                self.focus = Target::SoundOutput;
+                self.pressed = None;
+                if self.sound.active().as_deref() != Some(id.as_str())
+                    && let Some(switch) = crate::sound::switch(&id, &self.sound)
+                {
+                    return vec![Effect::SetSound(switch)];
+                }
+            }
+            Target::SoundSettings => {
+                self.subpage = Some(Subpage::SoundOutputs);
+                self.focus = self
+                    .sound_settings_choices()
+                    .first()
+                    .map_or(Target::SoundSettings, |id| Target::SoundToggle(id.clone()));
+                self.scroll = 0.;
+                self.sound_refresh.invalidate(Instant::now());
+                if !self.preferences.reduced_motion {
+                    self.panel_started = Some(Instant::now());
+                }
+            }
+            Target::SoundToggle(id) => {
+                if let Some(index) = self.preferences.sound_outputs.iter().position(|s| *s == id) {
+                    self.preferences.sound_outputs.remove(index);
+                } else if crate::sound::valid_id(&id)
+                    && self.preferences.sound_outputs.len() < crate::sound::MAX_CHOICES
+                {
+                    self.preferences.sound_outputs.push(id);
+                } else {
+                    return vec![];
+                }
+                return vec![Effect::Save];
+            }
             Target::InputsMenu => {
                 self.overlay = Some(Overlay::Inputs);
                 self.focus = self
@@ -3475,6 +3616,7 @@ impl State {
                         Subpage::WeatherLocation
                         | Subpage::Market(_)
                         | Subpage::Trakt
+                        | Subpage::SoundOutputs
                         | Subpage::Greeting
                         | Subpage::Clock
                         | Subpage::AppDrawer
@@ -3663,6 +3805,11 @@ impl State {
             }
             if let Overlay::WidgetOptions { cell } = overlay {
                 self.focus = Target::WidgetCell(cell);
+                self.pressed = None;
+                return vec![];
+            }
+            if matches!(overlay, Overlay::Sound) {
+                self.focus = Target::SoundOutput;
                 self.pressed = None;
                 return vec![];
             }

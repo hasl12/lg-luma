@@ -46,6 +46,9 @@ mod attributions_tests;
 #[path = "trakt-ui-tests.rs"]
 mod trakt_ui_tests;
 
+#[path = "sound-ui-tests.rs"]
+mod sound_ui_tests;
+
 fn ready() -> State {
     let mut state = State::new(Preferences::default());
     state.set_inventory(demo_inventory(), None);
