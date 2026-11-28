@@ -24,6 +24,8 @@ pub const SETTINGS_ORDER: [usize; SECTION_COUNT] = [
 ];
 pub const SETTINGS_BOTTOM_PADDING: f32 = 64.;
 pub const SETTINGS_LIST_BOTTOM_PADDING: f32 = 48.;
+/// App drawer row: the grid turns opaque before the motion ends (smooth_drawer_fade).
+pub const SMOOTH_DRAWER_FADE_SETTING: usize = 19;
 pub const APPS_COLUMNS: usize = 6;
 pub const DRAWER_PADDING: f32 = 24.;
 pub const DRAWER_NAME_TOP: f32 = 12.;
@@ -67,6 +69,7 @@ pub enum Target {
     LumaSettings,
     TvSettings,
     InstallUpdate,
+    ConfirmUpdate,
     CheckUpdates,
     Recent(String),
     RecentEmpty,
@@ -163,6 +166,7 @@ pub struct Control {
 
 #[derive(Clone, Debug)]
 pub enum Overlay {
+    UpdateConfirmation { version: String },
     Inputs,
     Settings,
     Options { id: String, restore: Target },
@@ -599,6 +603,7 @@ impl State {
         self.recents.closing_focus = None;
         self.wallpaper_upload = None;
         self.pointer = false;
+        self.hover = None;
         self.pressed = None;
         self.open(0);
         // A system relaunch reveals Home directly, not the previous app's drawer
@@ -645,6 +650,17 @@ impl State {
     pub fn drawer_progress(&self) -> f32 {
         let t = self.drawer_visibility;
         t * t * (3. - 2. * t)
+    }
+
+    /// The fading grid's opacity. With smooth_drawer_fade it is opaque from 70% of the motion
+    /// on: translucent cards cost the GPU their whole backdrop and shadow, so a shorter fade
+    /// keeps the motion's last frames on the opaque path.
+    pub fn drawer_content_alpha(&self) -> f32 {
+        if self.preferences.smooth_drawer_fade {
+            (self.drawer_progress() / 0.7).min(1.)
+        } else {
+            self.drawer_progress()
+        }
     }
 
     pub fn dock_y(&self) -> f32 {
@@ -698,15 +714,12 @@ impl State {
                     && (!drawer || !dock.iter().any(|pinned| pinned.id == app.id))
             })
             .collect();
-        apps.sort_by(|a, b| {
-            let rank = |app: &App| {
-                ids.iter()
-                    .position(|id| id == &app.id)
-                    .unwrap_or(usize::MAX)
-            };
-            rank(a)
-                .cmp(&rank(b))
-                .then_with(|| self.preferences.compare_apps(a, b))
+        apps.sort_by_cached_key(|app| {
+            let rank = ids
+                .iter()
+                .position(|id| id == &app.id)
+                .unwrap_or(usize::MAX);
+            (rank, self.preferences.app_sort_key(app))
         });
         apps
     }
@@ -733,7 +746,7 @@ impl State {
                         && !apps.iter().any(|pinned| pinned.id == app.id)
                 })
                 .collect();
-            remaining.sort_by(|a, b| self.preferences.compare_apps(a, b));
+            remaining.sort_by_cached_key(|app| self.preferences.app_sort_key(app));
             apps.extend(remaining.into_iter().take(HOME_DOCK_SLOTS - apps.len()));
         }
         apps
@@ -3109,6 +3122,29 @@ impl State {
                     && let Some(version) = &self.available_update
                 {
                     let version = version.clone();
+                    if crate::update::requires_home_chooser_confirmation(
+                        env!("CARGO_PKG_VERSION"),
+                        &version,
+                    ) {
+                        self.overlay = Some(Overlay::UpdateConfirmation { version });
+                        self.focus = Target::CloseDialog;
+                        self.pressed = None;
+                        self.panel_started = None;
+                        return vec![];
+                    }
+                    self.update = crate::update::InstallStatus::Downloading(0);
+                    return vec![Effect::UpdateDownload(version)];
+                }
+            }
+            Target::ConfirmUpdate => {
+                if !self.update_busy()
+                    && let Some(Overlay::UpdateConfirmation { version }) = &self.overlay
+                    && self.available_update.as_ref() == Some(version)
+                {
+                    let version = version.clone();
+                    self.overlay = None;
+                    self.focus = Target::InstallUpdate;
+                    self.pressed = None;
                     self.update = crate::update::InstallStatus::Downloading(0);
                     return vec![Effect::UpdateDownload(version)];
                 }
@@ -3201,6 +3237,9 @@ impl State {
                     14 => {
                         self.preferences.show_drawer_app_names =
                             !self.preferences.show_drawer_app_names
+                    }
+                    SMOOTH_DRAWER_FADE_SETTING => {
+                        self.preferences.smooth_drawer_fade = !self.preferences.smooth_drawer_fade
                     }
                     13 => {
                         self.subpage = Some(Subpage::AppDrawer);
@@ -3611,6 +3650,12 @@ impl State {
         }
         if let Some(overlay) = self.overlay.take() {
             self.panel_started = None;
+            if matches!(overlay, Overlay::UpdateConfirmation { .. }) {
+                self.focus = Target::InstallUpdate;
+                self.pressed = None;
+                self.reconcile_focus();
+                return vec![];
+            }
             if let Overlay::WidgetCatalog { restore, .. } = overlay {
                 self.focus = restore;
                 self.pressed = None;
