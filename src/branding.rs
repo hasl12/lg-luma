@@ -63,7 +63,12 @@ pub const BRANDS: &[Brand] = &[
         category: "Utilities",
     },
     video("netflix", "Netflix", &["netflix"]),
-    video("youtube", "YouTube", &["youtube.leanback.v4"]),
+    // Fork: ytnative (github.com/danzig666/ytnative) is a native YouTube client.
+    video(
+        "youtube",
+        "YouTube",
+        &["youtube.leanback.v4", "io.github.danzig666.ytnative"],
+    ),
     video(
         "apple-tv",
         "Apple TV",
@@ -177,6 +182,16 @@ mod tests {
                 assert!(for_app(&format!("{id}.unrelated")).is_none());
             }
         }
+    }
+
+    #[test]
+    fn ytnative_uses_the_youtube_artwork() {
+        assert_eq!(
+            for_app("io.github.danzig666.ytnative").unwrap().key,
+            "youtube"
+        );
+        assert_eq!(for_key("youtube").unwrap().ids[0], "youtube.leanback.v4");
+        assert!(for_app("io.github.danzig666").is_none());
     }
 
     #[test]
