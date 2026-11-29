@@ -1,5 +1,16 @@
 # lg-luma
 
+## 3.14.0
+
+### Minor Changes
+
+- 157e265: Switch the TV's sound output from Home. Choose which outputs to offer in Settings → Inputs → Sound output: the TV speaker, HDMI ARC, optical output and paired Bluetooth headphones. The header shows the playing output and opens a menu to switch.
+
+### Patch Changes
+
+- 64774a6: Draw resting Liquid Glass faster on webOS 5 Mali TVs: the interior of glass over a single wallpaper is rendered once per wallpaper and then read with one texture lookup, while rims keep the full lens and highlight shading.
+- 9894712: Reduce redraw work during app and settings navigation, reuse identical vector vertices, and prepare installed app icons and focus labels while the launcher is idle. Speed up transitions and stacked recent apps by simplifying common paint operations and skipping glass hidden behind opaque cards.
+
 ## 3.13.5
 
 ### Patch Changes
