@@ -70,6 +70,9 @@ mod trakt_ui_tests;
 #[path = "sound-ui-tests.rs"]
 mod sound_ui_tests;
 
+#[path = "app-input-tests.rs"]
+mod app_input_tests;
+
 fn ready() -> State {
     let mut state = State::new(Preferences::default());
     state.set_inventory(demo_inventory(), None);

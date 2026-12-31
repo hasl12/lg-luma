@@ -1269,6 +1269,7 @@ fn run() -> Result<(), String> {
         preload::set_image_cache(directory.join("image-cache"));
     }
     let mut state = State::new(initial_preferences);
+    state.app_inputs = webos;
     // Switcher-only launches already returned above. A preloaded Home must wait
     // for its first visible launch, respecting any changes made during preload.
     let check_guide = (webos || options.test_whats_new) && options.test_extra_apps == 0;

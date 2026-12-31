@@ -36,6 +36,8 @@ https://github.com/user-attachments/assets/14fb7450-6e4e-47b5-85c6-0abd6897498d
     opens as a native overlay.
   - Switch the TV's sound output from Home, including paired Bluetooth headphones; choose the
     outputs in Settings → Inputs → Sound output.
+  - When [Moonlight](https://github.com/mariotaku/moonlight-tv) is installed, it is listed among
+    the inputs, so streaming from your computer is one more source.
 - **Home screen**
   - Upload your photos and choose a rotation interval from 1 minute to 24 hours in **Settings → Background → Rotation**. Rotation is off by default. When enabled, it also advances once when Luma starts.
   - Optional Trakt “continue watching” widget (in builds with Trakt API credentials): sign in with

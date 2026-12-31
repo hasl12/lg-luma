@@ -1540,7 +1540,17 @@ fn apps_inventory() -> Result<Vec<App>, String> {
 }
 
 pub fn switcher_inputs() -> Result<Vec<Input>, String> {
-    input_inventory(&mut usb::Storage::default())
+    // Fork: app inputs need the installed apps; read them alongside the inputs, not after.
+    let apps = thread::spawn(|| {
+        inventory_read("luna://com.webos.applicationManager/listApps", "apps")
+            .and_then(|apps| normalize_apps(&apps))
+    });
+    let inputs = input_inventory(&mut usb::Storage::default())?;
+    // A failed app read only leaves out the app inputs.
+    let apps = apps.join().ok().and_then(Result::ok).unwrap_or_default();
+    Ok(crate::model::with_app_inputs(inputs, |id| {
+        apps.iter().any(|app| app.id == id)
+    }))
 }
 
 pub fn switcher_switch(input: &Input) -> Result<(), String> {

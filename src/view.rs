@@ -4985,6 +4985,13 @@ pub fn input_icon(input: &Input, custom: Option<&str>) -> &'static str {
     if input.is_usb_storage() {
         return "usb";
     }
+    // Fork: an app input streams a computer unless a custom name picks another icon.
+    if input.is_app_input() {
+        return custom
+            .map(device_icon)
+            .filter(|icon| *icon != "hdmi")
+            .unwrap_or("computer");
+    }
     custom
         .map(device_icon)
         .filter(|icon| *icon != "hdmi")
@@ -5068,6 +5075,7 @@ pub fn input_status(input: &Input, renamed: bool, language: Language) -> String 
         parts.push(input.port.as_str());
     }
     parts.push(match input.connected {
+        _ if input.is_app_input() => language.t("appInputStream"),
         Some(false) => language.t("noDevice"),
         None => language.t("externalInput"),
         Some(true) if input.signal == Some(false) => language.t("noSignal"),

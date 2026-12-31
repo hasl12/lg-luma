@@ -17542,5 +17542,29 @@
     "ko": "사운드 출력을 전환할 수 없습니다",
     "tr": "Ses çıkışı değiştirilemedi",
     "uk": "Не вдалося перемкнути аудіовихід"
+  },
+  "appInputStream": {
+    "en": "Streams from your computer",
+    "de": "Streamt von deinem Computer",
+    "es": "Transmite desde tu ordenador",
+    "zh": "从电脑串流",
+    "zh-tw": "從電腦串流",
+    "pt": "Transmite do seu computador",
+    "it": "Trasmette dal tuo computer",
+    "ru": "Трансляция с компьютера",
+    "uk": "Трансляція з комп’ютера",
+    "pl": "Strumieniuje z komputera",
+    "fr": "Diffuse depuis votre ordinateur",
+    "vi": "Phát trực tuyến từ máy tính",
+    "nl": "Streamt vanaf je computer",
+    "sv": "Strömmar från din dator",
+    "cs": "Streamuje z počítače",
+    "ca": "Transmet des del teu ordinador",
+    "hu": "Közvetítés a számítógépről",
+    "bg": "Поток от компютъра",
+    "tr": "Bilgisayarınızdan yayın",
+    "he": "הזרמה מהמחשב",
+    "ko": "컴퓨터에서 스트리밍",
+    "el": "Ροή από τον υπολογιστή σου"
   }
 }

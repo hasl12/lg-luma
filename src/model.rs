@@ -69,6 +69,40 @@ impl Input {
     pub fn is_usb_storage(&self) -> bool {
         self.id.starts_with("luma.usb.")
     }
+
+    /// Fork: an installed app listed among the inputs (see [`APP_INPUTS`]).
+    pub fn is_app_input(&self) -> bool {
+        APP_INPUTS.iter().any(|(id, _)| *id == self.id)
+    }
+}
+
+/// Fork: installed apps that act as a picture source and are listed among the TV inputs,
+/// by exact app ID. Selecting one launches the app like any other input.
+/// Moonlight (github.com/mariotaku/moonlight-tv) streams a computer's screen.
+pub const APP_INPUTS: &[(&str, &str)] = &[("com.limelight.webos", "Moonlight")];
+
+/// Adds an input for every installed [`APP_INPUTS`] app, after the TV's inputs and before
+/// USB storage. Any earlier copy is replaced, so repeated calls never duplicate it.
+pub fn with_app_inputs(mut inputs: Vec<Input>, installed: impl Fn(&str) -> bool) -> Vec<Input> {
+    inputs.retain(|input| !input.is_app_input());
+    let at = inputs
+        .iter()
+        .position(Input::is_usb_storage)
+        .unwrap_or(inputs.len());
+    let apps = APP_INPUTS
+        .iter()
+        .filter(|(id, _)| installed(id))
+        .map(|(id, title)| Input {
+            id: (*id).into(),
+            title: (*title).into(),
+            port: (*title).into(),
+            // Installed means available: Auto shows it, like a connected HDMI device.
+            connected: Some(true),
+            signal: None,
+        })
+        .collect::<Vec<_>>();
+    inputs.splice(at..at, apps);
+    inputs
 }
 
 #[derive(Clone, Debug, Default)]

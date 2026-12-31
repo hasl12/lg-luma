@@ -516,6 +516,23 @@ with `com.webos.service.bluetooth2/a2dp/connect`; that step has not been verifie
 status is read every five seconds while the pill, its menu or Settings → Inputs is shown, and
 again after a switch. Desktop previews use an in-memory TV and never call services.
 
+### Apps as inputs (Moonlight)
+
+Installed apps on the exact app-ID allowlist `APP_INPUTS` in `src/model.rs` are listed among the
+TV inputs, after the TV's own inputs and before USB storage. The only entry is Moonlight
+(`com.limelight.webos`, [moonlight-tv](https://github.com/mariotaku/moonlight-tv)), which streams
+a computer's screen. The input appears while the app is installed and disappears when it is
+removed. It uses the computer icon and the status "Streams from your computer". It is marked
+connected, so Auto shows it. Names, icons and On/Off/Auto work as for HDMI. Selecting it launches
+the app with no parameters, so the host is chosen in Moonlight; moonlight-tv has no documented
+launch parameters for a host or game.
+
+Home merges the entry from the apps it already read, with no extra TV request. The App Switcher
+reads inputs on its own, so it reads `listApps` alongside them; a failed read only leaves the app
+inputs out. Desktop previews do not add app inputs (`State::app_inputs` is set on TV only), so
+the demo inventory and documentation screenshots keep the TV's inputs alone. Not yet verified on
+a TV.
+
 ### Trakt continue-watching widget
 
 The widget exists only when the build sets `LUMA_TRAKT_CLIENT_ID` (read with `option_env!` at

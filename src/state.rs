@@ -463,6 +463,9 @@ pub struct State {
     /// The sound status has been read at least once.
     pub sound_loaded: bool,
     pub sound_refresh: crate::sound::Refresh,
+    /// Fork: list installed apps such as Moonlight among the inputs. TV only, so desktop
+    /// previews and their demo inventory keep showing the TV's inputs alone.
+    pub app_inputs: bool,
     pub lua_cards: crate::widgets::Cards,
     pub connections: crate::connections::Connections,
     pub builtin_cards: crate::widgets::Builtins,
@@ -598,6 +601,7 @@ impl State {
             sound: crate::sound::Status::default(),
             sound_loaded: false,
             sound_refresh: crate::sound::Refresh::default(),
+            app_inputs: false,
             lua_cards: Default::default(),
             connections: Default::default(),
             builtin_cards: Default::default(),
@@ -1320,6 +1324,8 @@ impl State {
         self.inventory_failures = 0;
         self.dirty = true;
         self.reconcile_focus();
+        // Fork: app inputs such as Moonlight follow the installed apps.
+        self.set_inputs(self.inventory.inputs.clone());
     }
 
     pub fn set_inventory(&mut self, next: Inventory, warning: Option<String>) {
@@ -1333,6 +1339,9 @@ impl State {
 
     /// Replace only input status; leave installed apps, artwork and saved preferences alone.
     pub fn set_inputs(&mut self, inputs: Vec<crate::model::Input>) {
+        let inputs = crate::model::with_app_inputs(inputs, |id| {
+            self.app_inputs && self.inventory.apps.iter().any(|app| app.id == id)
+        });
         if self.inventory.inputs == inputs {
             return;
         }
