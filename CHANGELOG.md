@@ -1,5 +1,16 @@
 # lg-luma
 
+## 3.30.0
+
+### Minor Changes
+
+- 0c060df: List Moonlight among the inputs when it is installed, so streaming from your computer is one more source on Home, in the App Switcher and in Settings → Inputs, with its own name, icon and On/Off/Auto setting.
+
+### Patch Changes
+
+- c384f8e: Check this fork's releases for updates instead of upstream's, so a new upstream version no longer shows an update notification and the in-app updater installs only fork builds.
+- 0f024e5: Keep Luma running when a saved Lua widget uses fields this version cannot read. Preserve the skipped widget across settings changes so a compatible build can load it again.
+
 ## 3.29.0
 
 ### Minor Changes
