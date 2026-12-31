@@ -2,11 +2,10 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { prepareWebosRuntime, verifyWebosSdl } from './webos-runtime.mjs';
-import { normalizeAndVerifyPackage } from './ipk.mjs';
+import { verifyWebosSdl } from './webos-runtime.mjs';
+import { normalizeAndVerifyPackage, validMesh } from './ipk.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
-const highResolution = process.argv.includes('--4k');
 const manifest = JSON.parse(await fs.readFile(path.join(root, 'appinfo.json'), 'utf8'));
 const project = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8'));
 if (
@@ -61,13 +60,7 @@ for (const file of vectorManifest.assets) {
     throw new Error('Invalid native vector artwork path.');
   }
   const mesh = await fs.readFile(path.join(out, 'assets', file));
-  if (
-    mesh.length < 20 ||
-    mesh.subarray(0, 8).toString() !== 'LUMAVEC1' ||
-    mesh.readUInt32LE(16) === 0 ||
-    mesh.readUInt32LE(16) % 3 !== 0 ||
-    mesh.length !== 20 + mesh.readUInt32LE(16) * 36
-  ) {
+  if (!validMesh(mesh)) {
     throw new Error(`Invalid native vector geometry: ${file}`);
   }
 }
@@ -83,6 +76,8 @@ await fs.cp(path.join(out, 'assets'), path.join(stage, 'assets'), {
   recursive: true,
   filter: (source) =>
     path.basename(source) !== '.DS_Store' &&
+    !source.endsWith('.ai') &&
+    !/^font(?:-(?:cjk|kr)-(?:400|500))?\.ttf$/.test(path.basename(source)) &&
     // Protect direct packaging calls that reuse an older generated asset cache.
     ![
       'app-icons',
@@ -94,8 +89,7 @@ await fs.cp(path.join(out, 'assets'), path.join(stage, 'assets'), {
       'splash.png',
     ].includes(path.basename(source)) &&
     (!['wallpapers', 'thumbnails'].includes(path.basename(path.dirname(source))) ||
-      /^midnight(?:-plain)?(?:@2x)?\.(?:jpg|glass\.png)$/.test(path.basename(source))) &&
-    (highResolution || !source.endsWith('@2x.jpg')) &&
+      /^midnight(?:-plain)?\.(?:jpg|glass\.png)$/.test(path.basename(source))) &&
     !(
       source.endsWith('.png') && ['logos', 'ui-icons'].includes(path.basename(path.dirname(source)))
     ),
@@ -148,8 +142,10 @@ if (process.env.WEBOS_NATIVE_LIBS) {
 }
 const sdlName = 'libSDL2-2.0.so.0';
 if (!(await fs.readdir(path.join(stage, 'lib'))).includes(sdlName)) {
-  const runtime = await prepareWebosRuntime();
-  await copyLibrary(path.join(runtime, 'lib'), sdlName);
+  await copyLibrary(path.join(root, '.build/native-overlay/lib'), sdlName);
+}
+if (!(await fs.readFile(path.join(stage, 'lib', sdlName))).includes('SDL_WEBOS_WINDOW_TYPE')) {
+  throw new Error('SDL-webOS must support overlay windows. Run pnpm build.');
 }
 await fs.cp(path.join(root, 'assets/licenses'), path.join(stage, 'licenses'), { recursive: true });
 await fs.writeFile(path.join(stage, 'appinfo.json'), `${JSON.stringify(manifest, null, 2)}\n`);

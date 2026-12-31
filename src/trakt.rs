@@ -245,6 +245,12 @@ fn translation_locale(language: Language) -> Option<(&'static str, &'static str)
         Language::Cs => ("cs", "cz"),
         Language::Ca => ("ca", "es"),
         Language::Hu => ("hu", "hu"),
+        Language::Tr => ("tr", "tr"),
+        Language::El => ("el", "gr"),
+        Language::Bg => ("bg", "bg"),
+        Language::Uk => ("uk", "ua"),
+        Language::He => ("he", "il"),
+        Language::Ko => ("ko", "kr"),
     })
 }
 

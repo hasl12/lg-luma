@@ -2,8 +2,7 @@
 //! Network I/O, decoding, normalization, metadata discovery and QR generation stay on this worker.
 pub use crate::companion::Session;
 use crate::companion::{
-    Request, error_response, listen, local_peer, random_token, read_exact, redirect_to_page,
-    response, session,
+    Request, SESSION_TIME, Server, error_response, read_exact, redirect_to_page, response,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -21,11 +20,12 @@ use std::{
 };
 
 const MAX_BODY: usize = 12 * 1024 * 1024;
-const MAX_WALLPAPERS: usize = 20;
-const SESSION_TIME: Duration = Duration::from_secs(600);
+const MAX_WALLPAPERS: usize = 30;
 const SESSION_REQUEST_LIMIT: usize = 64;
 const REQUEST_TIME: Duration = Duration::from_secs(20);
 const STOP: u64 = u64::MAX;
+/// An upload with the subtle, photo-aware gradient, next to `wallpaper.jpg` (the classic one).
+const SUBTLE: &str = "subtle.jpg";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Wallpaper {
@@ -34,6 +34,9 @@ pub struct Wallpaper {
     pub directory: PathBuf,
     #[serde(skip)]
     pub has_original: bool,
+    /// Has `subtle.jpg`, the photo with the subtle gradient (see `shade_photo`).
+    #[serde(skip)]
+    pub has_subtle: bool,
 }
 
 impl Wallpaper {
@@ -51,6 +54,17 @@ impl Wallpaper {
     pub fn image(&self) -> String {
         self.directory
             .join("wallpaper.jpg")
+            .to_string_lossy()
+            .into_owned()
+    }
+    /// With the subtle gradient; the classic one until an older upload has been prepared.
+    pub fn subtle_image(&self) -> String {
+        self.directory
+            .join(if self.has_subtle {
+                SUBTLE
+            } else {
+                "wallpaper.jpg"
+            })
             .to_string_lossy()
             .into_owned()
     }
@@ -78,9 +92,22 @@ pub enum Event {
     Ended(u64),
 }
 
+pub type UploadCheck = Box<dyn Fn() -> bool + Send>;
+
 enum Command {
     Wake,
-    Delete { id: String, selected: String },
+    Delete {
+        id: String,
+        selected: String,
+    },
+    /// A 1920×1080 image from the companion page; replies with the new wallpaper's id.
+    Store {
+        valid: UploadCheck,
+        bytes: Vec<u8>,
+        reply: mpsc::Sender<Result<String, String>>,
+    },
+    /// Give older uploads their subtle variant (they predate it).
+    PrepareSubtle,
 }
 
 pub struct Service {
@@ -138,6 +165,27 @@ impl Service {
 
     pub fn delete(&self, id: String, selected: String) {
         let _ = self.wake.send(Command::Delete { id, selected });
+    }
+
+    /// Adds a cropped image to the gallery off the SDL thread, like an upload session does.
+    pub fn store(
+        &self,
+        bytes: Vec<u8>,
+        valid: UploadCheck,
+        reply: mpsc::Sender<Result<String, String>>,
+    ) {
+        if let Err(mpsc::SendError(Command::Store { reply, .. })) = self.wake.send(Command::Store {
+            bytes,
+            valid,
+            reply,
+        }) {
+            let _ = reply.send(Err("Wallpapers are unavailable".into()));
+        }
+    }
+
+    /// Prepares the subtle variant of uploads that lack it, then reports the catalog again.
+    pub fn prepare_subtle(&self) {
+        let _ = self.wake.send(Command::PrepareSubtle);
     }
 }
 
@@ -206,6 +254,8 @@ fn catalog(directory: &Path) -> Vec<Wallpaper> {
             continue;
         }
         item.has_original = fs::symlink_metadata(path.join("original.jpg"))
+            .is_ok_and(|m| m.is_file() && m.len() > 0 && m.len() <= MAX_BODY as u64);
+        item.has_subtle = fs::symlink_metadata(path.join(SUBTLE))
             .is_ok_and(|m| m.is_file() && m.len() > 0 && m.len() <= MAX_BODY as u64);
         item.directory = path;
         result.push(item);
@@ -356,6 +406,78 @@ fn shade(image: &mut image::RgbImage) {
     }
 }
 
+/// The subtle gradient for photographs: no grey veil and an untouched middle. Only the top
+/// (header, greeting and widgets) and the bottom (dock) darken, each just as much as this photo
+/// needs for white text there: its bright parts, the 90th percentile of luma, end up below a
+/// fixed level.
+fn shade_photo(image: &mut image::RgbImage) {
+    const BASE: [f32; 3] = [13., 16., 19.];
+    let (width, height) = image.dimensions();
+    let luma = |pixel: &image::Rgb<u8>| {
+        0.2126 * f32::from(pixel[0]) + 0.7152 * f32::from(pixel[1]) + 0.0722 * f32::from(pixel[2])
+    };
+    let bright = |rows: std::ops::Range<u32>| {
+        let mut histogram = [0u32; 256];
+        let mut count = 0;
+        for y in rows.step_by(2) {
+            for x in (0..width).step_by(2) {
+                histogram[luma(image.get_pixel(x, y)).round().min(255.) as usize] += 1;
+                count += 1;
+            }
+        }
+        let mut seen = 0;
+        let level = histogram
+            .iter()
+            .position(|bin| {
+                seen += bin;
+                seen * 10 >= count * 9
+            })
+            .unwrap_or(255);
+        (level as f32 / 255.).max(0.001)
+    };
+    let top = (1. - 0.42 / bright(0..height * 45 / 100)).clamp(0.18, 0.72);
+    let bottom = (1. - 0.5 / bright(height * 72 / 100..height)).clamp(0.12, 0.6);
+    let (last_x, last_y) = ((width - 1).max(1) as f32, (height - 1).max(1) as f32);
+    for (x, y, pixel) in image.enumerate_pixels_mut() {
+        let (x, y) = (x as f32 / last_x, y as f32 / last_y);
+        // Strongest at the top left, where the greeting sits.
+        let upper =
+            top * (1. - y / 0.58).max(0.).powf(1.6) * (0.72 + 0.28 * (1. - x / 0.65).max(0.));
+        let t = ((y - 0.6) / 0.4).clamp(0., 1.);
+        let lower = bottom * t * t * (3. - 2. * t);
+        let alpha = 1. - (1. - upper) * (1. - lower);
+        for (channel, base) in pixel.0.iter_mut().zip(BASE) {
+            *channel = (f32::from(*channel) * (1. - alpha) + base * alpha).round() as u8;
+        }
+    }
+}
+
+/// Writes the subtle variant of an upload that predates it, from its unshaded original. Both
+/// files appear complete or not at all.
+fn prepare_subtle(directory: &Path) -> Result<(), String> {
+    let bytes = fs::read(directory.join("original.jpg")).map_err(|e| e.to_string())?;
+    let mut image = decode(&bytes)?;
+    shade_photo(&mut image);
+    let jpeg = jpeg(&image, 94)?;
+    let decoded = image::load_from_memory(&jpeg).map_err(|error| error.to_string())?;
+    let mut png = std::io::Cursor::new(Vec::new());
+    crate::glass_backdrop::prepare(decoded)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .map_err(|error| error.to_string())?;
+    let target = directory.join(SUBTLE);
+    let sidecar = crate::glass_backdrop::sidecar_path(&target);
+    let staged = directory.join(".subtle.jpg");
+    let staged_sidecar = crate::glass_backdrop::sidecar_path(&staged);
+    for file in [&staged, &staged_sidecar] {
+        let _ = fs::remove_file(file);
+    }
+    write_new(&staged_sidecar, png.get_ref())?;
+    write_new(&staged, &jpeg)?;
+    // The sidecar first: an image is only discovered once its glass backdrop is in place.
+    fs::rename(&staged_sidecar, &sidecar).map_err(|e| e.to_string())?;
+    fs::rename(&staged, &target).map_err(|e| e.to_string())
+}
+
 fn jpeg(image: &image::RgbImage, quality: u8) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality)
@@ -366,10 +488,15 @@ fn jpeg(image: &image::RgbImage, quality: u8) -> Result<Vec<u8>, String> {
 
 fn store(directory: &Path, bytes: &[u8], valid: impl Fn() -> bool) -> Result<Wallpaper, String> {
     if catalog(directory).len() >= MAX_WALLPAPERS {
-        return Err("The wallpaper gallery is full (20 images)".into());
+        return Err(format!(
+            "The wallpaper gallery is full ({MAX_WALLPAPERS} images)"
+        ));
     }
     let mut image = decode(bytes)?;
     let original = jpeg(&image, 94)?;
+    let mut photo = image.clone();
+    shade_photo(&mut photo);
+    let subtle = jpeg(&photo, 94)?;
     let thumbnail =
         image::imageops::resize(&image, 480, 270, image::imageops::FilterType::Triangle);
     shade(&mut image);
@@ -395,14 +522,20 @@ fn store(directory: &Path, bytes: &[u8], valid: impl Fn() -> bool) -> Result<Wal
         id: id.clone(),
         directory: directory.join(&id),
         has_original: true,
+        has_subtle: true,
     };
     let result = (|| {
         write_new(&staging.join("wallpaper.jpg"), &image)?;
         write_new(&staging.join("original.jpg"), &original)?;
         write_new(&staging.join("thumbnail.jpg"), &thumbnail)?;
+        write_new(&staging.join(SUBTLE), &subtle)?;
         // Derive from the final JPEG bytes, just like legacy rendering, without
         // adding blur/decode work to the SDL thread on the next app start.
-        for (name, bytes) in [("wallpaper.jpg", &image), ("original.jpg", &original)] {
+        for (name, bytes) in [
+            ("wallpaper.jpg", &image),
+            ("original.jpg", &original),
+            (SUBTLE, &subtle),
+        ] {
             if !valid() {
                 return Err("Upload session ended".into());
             }
@@ -432,8 +565,10 @@ fn store(directory: &Path, bytes: &[u8], valid: impl Fn() -> bool) -> Result<Wal
             "wallpaper.jpg",
             "original.jpg",
             "thumbnail.jpg",
+            SUBTLE,
             "wallpaper.glass.png",
             "original.glass.png",
+            "subtle.glass.png",
             "metadata.json",
         ] {
             let _ = fs::remove_file(staging.join(file));
@@ -460,6 +595,32 @@ fn worker(
             sender.send(Event::Deleted(id, result)).is_ok()
                 && sender.send(Event::Catalog(catalog(directory))).is_ok()
         }
+        Command::Store {
+            bytes,
+            valid,
+            reply,
+        } => {
+            let result = if valid() {
+                store(directory, &bytes, valid).map(|item| item.id)
+            } else {
+                Err("Upload session ended".into())
+            };
+            let stored = result.is_ok();
+            let _ = reply.send(result);
+            !stored || sender.send(Event::Catalog(catalog(directory))).is_ok()
+        }
+        Command::PrepareSubtle => {
+            let missing: Vec<_> = catalog(directory)
+                .into_iter()
+                .filter(|item| item.has_original && !item.has_subtle)
+                .collect();
+            for item in &missing {
+                if let Err(error) = prepare_subtle(&item.directory) {
+                    eprintln!("Luma wallpapers: subtle variant of {}: {error}", item.id);
+                }
+            }
+            missing.is_empty() || sender.send(Event::Catalog(catalog(directory))).is_ok()
+        }
     };
     let mut handled = 0;
     loop {
@@ -485,14 +646,7 @@ fn worker(
             continue;
         }
         handled = generation;
-        let opened = (|| {
-            let listener = listen(loopback_only)?;
-            let token = random_token()?;
-            let address = listener.local_addr().map_err(|e| e.to_string())?;
-            let info = session(address, &token)?;
-            Ok::<_, String>((listener, token, address, info))
-        })();
-        let (listener, token, address, info) = match opened {
+        let (server, info) = match Server::open(loopback_only) {
             Ok(opened) => opened,
             Err(error) => {
                 let _ = sender.send(Event::Session(generation, Err(error)));
@@ -503,40 +657,19 @@ fn worker(
             break;
         }
         let deadline = Instant::now() + SESSION_TIME;
-        let mut requests = 0;
-        while desired.load(Ordering::Acquire) == generation
-            && Instant::now() < deadline
-            && requests < SESSION_REQUEST_LIMIT
-        {
-            match listener.accept() {
-                Ok((mut stream, peer)) => {
-                    if !local_peer(peer.ip()) {
-                        continue;
-                    }
-                    requests += 1;
-                    let valid = || {
-                        desired.load(Ordering::Acquire) == generation && Instant::now() < deadline
-                    };
-                    match serve(&mut stream, &address.to_string(), &token, directory, valid) {
-                        Ok(true) => {
-                            if sender.send(Event::Catalog(catalog(directory))).is_err() {
-                                return;
-                            }
-                        }
-                        Ok(false) => {}
-                        Err(error) => eprintln!("Luma wallpaper upload: {error}"),
+        let valid = || desired.load(Ordering::Acquire) == generation && Instant::now() < deadline;
+        for mut stream in server.connections(valid, SESSION_REQUEST_LIMIT) {
+            match serve(&mut stream, &server.host, &server.token, directory, valid) {
+                Ok(true) => {
+                    if sender.send(Event::Catalog(catalog(directory))).is_err() {
+                        return;
                     }
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(25))
-                }
-                Err(error) => {
-                    eprintln!("Luma wallpaper server: {error}");
-                    break;
-                }
+                Ok(false) => {}
+                Err(error) => eprintln!("Luma wallpaper upload: {error}"),
             }
         }
-        drop(listener);
+        drop(server);
         if sender.send(Event::Ended(generation)).is_err() {
             break;
         }
@@ -599,34 +732,7 @@ fn serve(
             )?;
             return Ok(false);
         }
-        let (kind, body): (&str, &[u8]) = match route {
-            "" => (
-                "text/html; charset=utf-8",
-                include_bytes!("../assets/wallpaper-upload/index.html"),
-            ),
-            "app.css" => (
-                "text/css; charset=utf-8",
-                include_bytes!("../assets/wallpaper-upload/app.css"),
-            ),
-            "app.js" => (
-                "text/javascript; charset=utf-8",
-                include_bytes!("../assets/wallpaper-upload/app.js"),
-            ),
-            "crop.js" => (
-                "text/javascript; charset=utf-8",
-                include_bytes!("../assets/wallpaper-upload/crop.js"),
-            ),
-            "storage.js" => (
-                "text/javascript; charset=utf-8",
-                include_bytes!("../assets/wallpaper-upload/storage.js"),
-            ),
-            "luma-mark.svg" => ("image/svg+xml", include_bytes!("../assets/app-icon.svg")),
-            _ => {
-                error_response(stream, "404 Not Found", "Not found")?;
-                return Ok(false);
-            }
-        };
-        response(stream, "200 OK", kind, body)?;
+        crate::companion::serve_asset(stream, crate::bundle::Page::Wallpaper, route)?;
         return Ok(false);
     }
     if request.method != "POST"

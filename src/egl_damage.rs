@@ -17,6 +17,21 @@ const EGL_BUFFER_AGE: i32 = 0x313D;
 type QuerySurface = unsafe extern "C" fn(Display, Surface, i32, *mut i32) -> u32;
 type SetDamage = unsafe extern "C" fn(Display, Surface, *const i32, i32) -> u32;
 
+/// None means automatic TV detection. Never start a host lookup for an override or desktop.
+pub fn policy(webos: bool, preference: Option<bool>, environment: Option<&str>) -> Option<bool> {
+    if environment == Some("0") {
+        Some(false)
+    } else {
+        preference.or_else(|| (!webos).then_some(true))
+    }
+}
+
+/// Older drivers can advertise damage support yet leave stale/flashing tiles.
+/// A missing release is common in SAM jails, so require a known newer release.
+pub fn automatic(major: Option<u8>) -> bool {
+    matches!(major, Some(5..))
+}
+
 #[cfg(target_os = "linux")]
 unsafe extern "C" {
     fn dlopen(filename: *const c_char, flags: std::ffi::c_int) -> *mut c_void;
@@ -43,6 +58,15 @@ pub struct PartialUpdate {
 }
 
 impl PartialUpdate {
+    pub fn configure(enabled: bool) -> Option<Self> {
+        let partial = enabled.then(Self::load).flatten();
+        eprintln!(
+            "Luma partial redraw: {}",
+            partial.as_ref().map_or("off", Self::describe)
+        );
+        partial
+    }
+
     /// For the current context's draw surface; call after the GL context is current.
     #[cfg(not(target_os = "linux"))]
     pub fn load() -> Option<Self> {
@@ -132,6 +156,28 @@ impl PartialUpdate {
             let rect = [rect[0], rect[1], rect[2].max(1), rect[3].max(1)];
             // SAFETY: one rectangle of four ints, as EGL_KHR_partial_update specifies.
             unsafe { set_damage(self.display, self.surface, rect.as_ptr(), 1) };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{automatic, policy};
+
+    #[test]
+    fn automatic_tv_redraw_requires_a_known_newer_release() {
+        assert_eq!(policy(true, None, None), None);
+        assert_eq!(policy(true, None, Some("1")), None);
+        assert!(!automatic(None));
+        assert!(!automatic(Some(4)));
+        assert!(automatic(Some(5)));
+        assert!(automatic(Some(11)));
+        assert_eq!(policy(false, None, None), Some(true));
+        for webos in [false, true] {
+            assert_eq!(policy(webos, Some(true), None), Some(true));
+            assert_eq!(policy(webos, Some(false), None), Some(false));
+            assert_eq!(policy(webos, Some(true), Some("0")), Some(false));
+            assert_eq!(policy(webos, None, Some("0")), Some(false));
         }
     }
 }

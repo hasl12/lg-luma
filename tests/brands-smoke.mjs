@@ -49,7 +49,6 @@ try {
       JSON.stringify({
         reduced_motion: true,
         show_weather: false,
-        show_app_names: true,
         favorites: [app.id],
       }),
     );
@@ -57,13 +56,11 @@ try {
       '--preferences',
       preferences,
       '--script',
-      'settings,down,enter',
+      'settings,down,down,enter',
       '--frames',
       '18',
       '--screenshot',
       screenshot,
-      '--capture-scale',
-      '1',
       '--dump-state',
       dump,
       '--diagnostics',
@@ -77,7 +74,7 @@ try {
     assert.equal(report.capture.glyph_failures, 0, `Invalid caption for ${logo}`);
     assert.ok(report.capture.vector_meshes > 0);
     const input = await sharp(screenshot)
-      .extract({ left: 628, top: 154, width: 384, height: 294 })
+      .extract({ left: 704, top: 154, width: 384, height: 294 })
       .resize(282, 238, { fit: 'contain', background: '#11151b' })
       .png()
       .toBuffer();

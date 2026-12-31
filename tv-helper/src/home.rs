@@ -107,7 +107,10 @@ pub fn valid_input(id: &str) -> bool {
 /// The installed key filter launches the selected Home target and carries the input policy.
 pub fn filter_source(source: &str, id: &str, input_override: bool) -> Result<String> {
     target(id)?;
-    if source.matches(FILTER_TARGET).count() != 1 || source.matches(FILTER_OVERRIDE).count() != 1 {
+    if [FILTER_TARGET, FILTER_OVERRIDE]
+        .iter()
+        .any(|line| source.matches(line).count() != 1)
+    {
         return Err("home-filter.js has no Home target or input policy line".into());
     }
     Ok(source
@@ -766,7 +769,7 @@ impl<'a, S: System> Home<'a, S> {
             let bytes = system::read(self.system, app.join(name), 16 * 1024 * 1024)?;
             system::write(self.system, format!("{STATE}/{name}"), &bytes, mode)?;
         }
-        // The compositor key filter (early launch, Back/Exit).
+        // The compositor key filter (early launch, Back/Exit), without a boot overlay.
         let source = String::from_utf8(system::read(
             self.system,
             app.join("home-filter.js"),
@@ -775,6 +778,9 @@ impl<'a, S: System> Home<'a, S> {
         .map_err(|e| e.to_string())?;
         let filter = filter_source(&source, &self.id, self.exists(INPUT_FLAG))?;
         system::write(self.system, FILTER, filter.as_bytes(), 0o644)?;
+        // Retire files copied by the removed compositor loading screen.
+        system::remove(self.system, format!("{STATE}/boot-logo.png"))?;
+        system::remove(self.system, format!("{STATE}/no-loading-screen"))?;
         // Retire the former interpreter script only after both replacement files are available.
         system::remove(self.system, format!("{STATE}/home.cjs"))?;
         Ok(())
@@ -831,6 +837,14 @@ impl<'a, S: System> Home<'a, S> {
         self.close_normal()?;
         if method == "manifest" {
             system::mkdir(self.system, STAGE)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                // Repair an existing 0700 staging directory as well as a fresh one.
+                fs::File::open(self.system.path(Path::new(STAGE)))
+                    .and_then(|dir| dir.set_permissions(fs::Permissions::from_mode(0o755)))
+                    .map_err(|e| format!("Cannot set Home directory permissions: {e}"))?;
+            }
             let mut links = vec!["luma".to_owned(), "assets".into(), "lib".into()];
             for key in ["icon", "largeIcon"] {
                 if let Some(name) = manifest[key].as_str() {
@@ -863,12 +877,18 @@ impl<'a, S: System> Home<'a, S> {
             manifest["title"] = json!("Home");
             manifest["visible"] = json!(false);
             manifest["appCategory"] = json!(["home"]);
-            system::write_json(self.system, format!("{STAGE}/appinfo.json"), &manifest)?;
-            system::write(
+            // The staged Home registers through registerNativeApp (lifecycle v1). A v2 key from
+            // Luma's own manifest makes SAM refuse that registration.
+            if let Some(fields) = manifest.as_object_mut() {
+                fields.remove("nativeLifeCycleInterfaceVersion");
+            }
+            let mut metadata = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
+            metadata.push(b'\n');
+            system::write_home_asset(self.system, format!("{STAGE}/appinfo.json"), &metadata)?;
+            system::write_home_asset(
                 self.system,
                 format!("{STAGE}/.luma-home"),
                 format!("{APP}\n").as_bytes(),
-                0o644,
             )?;
         }
         self.install_scripts(&app)?;
@@ -928,13 +948,20 @@ pub fn home_process(
         .and_then(|arg| serde_json::from_str::<Value>(arg).ok());
     native || flutter || (luma && metadata.is_some_and(|m| m["nid"] == id || m["appId"] == id))
 }
+pub(crate) fn release_major(release: &str) -> Option<u32> {
+    release
+        .split("release")
+        .nth(1)?
+        .trim_start()
+        .split('.')
+        .next()?
+        .parse()
+        .ok()
+}
+
 pub fn method<'a>(release: &str, stock: &Value, id: &str) -> Result<&'a str> {
     target(id)?;
-    let version = release
-        .split("release")
-        .nth(1)
-        .and_then(|s| s.trim_start().split('.').next())
-        .and_then(|s| s.parse::<u32>().ok());
+    let version = release_major(release);
     if matches!(version, Some(10 | 11)) && id == HOME {
         return Ok("manifest");
     }

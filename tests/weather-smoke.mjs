@@ -4,6 +4,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import sharp from 'sharp';
+import { forecast, timeline } from './weather-timeline.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const out = path.join(root, '.build');
@@ -67,6 +68,20 @@ const server = http.createServer((request, response) => {
   }
   if (url.pathname === '/v1/forecast') {
     assert.equal(url.searchParams.get('temperature_unit'), 'celsius');
+    if (forecastMode === 'timeline' || forecastMode === 'extended') {
+      assert.equal(url.searchParams.get('forecast_days'), '7');
+      assert.match(url.searchParams.get('hourly'), /sunshine_duration/);
+      assert.match(url.searchParams.get('hourly'), /is_day/);
+      assert.equal(url.searchParams.get('forecast_hours'), '24');
+      assert.equal(url.searchParams.get('forecast_minutely_15'), '12');
+      assert.match(url.searchParams.get('current'), /wind_speed_10m/);
+      if (forecastMode === 'timeline') return json(forecast);
+      return json({
+        current: { temperature_2m: 14.2, weather_code: 2, is_day: 1 },
+        daily: { time: ['2026-10-21'], temperature_2m_min: [8], temperature_2m_max: [16] },
+        minutely_15: { time: ['2026-10-21T20:45'], precipitation: [0.5] },
+      });
+    }
     assert.equal(url.searchParams.get('current'), 'temperature_2m,is_day,weather_code');
     if (forecastMode === 'fail') return json({}, 503);
     if (forecastMode === 'malformed')
@@ -156,7 +171,7 @@ async function scenario(name, script, frames = 210) {
 }
 const forecastCount = () => requests.filter((request) => request.path === '/v1/forecast').length;
 const searchCount = () => requests.filter((request) => request.path === '/v1/search').length;
-const widgetsPage = 'settings,down,down,down,down,enter';
+const widgetsPage = 'settings,down,down,down,down,down,enter';
 const weatherActions = `${widgetsPage},down,right,right,right,right,enter`;
 const weatherPage = `${weatherActions},enter`;
 const locationPage = `${weatherPage},enter`;
@@ -290,7 +305,7 @@ try {
   await fs.rm(cache);
 
   forecastMode = 'slow';
-  const removed = await scenario('remove-in-flight', `home,${locationPage},click:1716:201,home`);
+  const removed = await scenario('remove-in-flight', `home,${locationPage},click:1792:203,home`);
   assert.equal(removed.preferences.weather_location, null);
   assert.equal(removed.weather.cache, null);
   await assert.rejects(fs.access(cache));
@@ -355,6 +370,75 @@ try {
   assert.equal(JSON.parse(await fs.readFile(cache, 'utf8')).key, '48.2085,16.3721');
   await scenario('multiple-restart', 'home,await-weather');
   assert.equal(forecastCount(), beforeMultiple + 1, 'Each weather instance reuses its own cache');
+  forecastMode = 'extended';
+  await writePreferences({
+    weather_location: vienna,
+    show_weather: false,
+    lua_widgets: {
+      0: {
+        enabled: true,
+        revision: '12345678',
+        position: { column: 0, row: 1 },
+        manifest: {
+          name: 'Outlook',
+          width: 2,
+          height: 1,
+          sizes: [
+            [1, 1],
+            [2, 1],
+          ],
+          provider: 'weather',
+          forecast: true,
+          refresh: 300,
+        },
+        source: {
+          size: [2, 1],
+          code: `return {name='Outlook',sizes={{1,1},{2,1}},provider='weather',forecast=true,
+        render=function(ctx)
+          local f=ctx.data.forecast
+          if not f then return ui.card{ui.text('Loading')} end
+          local rain=f.minutely_15[1].precipitation
+          return ui.card{ui.grid{columns=2,ui.column{ui.icon('thermometer'),ui.number(ctx.data.formatted)},
+            ui.column{ui.badge(rain..' mm',{color='#60A5FA'}),ui.text(ctx.format.temperature(f.daily[1].temperature_2m_max))}}}
+        end}`,
+        },
+      },
+    },
+  });
+  const outlook = await scenario('outlook', 'home,await-weather,wait,wait,wait');
+  assert.equal(forecastCount(), beforeMultiple + 2);
+  assert.ok(outlook.ui_text.includes('0.5 mm'));
+  assert.ok(outlook.ui_text.includes('16°C'));
+  forecastMode = 'timeline';
+  for (const width of [4, 2]) {
+    const wide = width === 4;
+    await writePreferences({
+      ...timeline(width),
+      weather_location: vienna,
+      weather_show_location: wide,
+      temperature_unit: wide ? 'celsius' : 'fahrenheit',
+    });
+    const before = forecastCount();
+    const card = await scenario(`timeline-${width}`, 'home,await-weather,wait,wait,wait');
+    assert.equal(forecastCount(), before + 1);
+    assert.ok(
+      !card.ui_text.some((text) => text.includes('Vienna') || text.includes('Partly cloudy')),
+    );
+    for (const label of [
+      wide ? '14°C' : '57°F',
+      '10:00',
+      '20:00',
+      'Thu',
+      'Fri',
+      'Sat',
+      wide ? '19°' : '66°',
+    ]) {
+      assert.ok(card.ui_text.includes(label), label);
+    }
+    for (const label of ['00:00', '08:00', 'Sun', 'Mon', 'Tue'])
+      assert.equal(card.ui_text.includes(label), wide, label);
+    assert.ok(!card.ui_text.includes('Wed'));
+  }
   console.log(
     'Native weather smoke checks passed: explicit search, request encoding, cached restart, units, widget removal, offline/expired data, removal races, response limits and stale-search suppression.',
   );

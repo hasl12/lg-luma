@@ -90,6 +90,56 @@ fn api_readings_and_conditions_cover_invalid_data_and_night() {
 }
 
 #[test]
+fn extended_forecast_upgrades_a_fresh_cache_only_for_active_subscribers() {
+    let mut prefs = preferences();
+    let mut weather = Weather {
+        cache: Some(cache(1000)),
+        ..Default::default()
+    };
+    let source = luma_widget_runtime::Source {
+        code: include_str!("../skills/luma-widget/examples/adaptive-weather.lua").into(),
+        ..Default::default()
+    };
+    prefs.lua_widgets.insert(
+        0,
+        crate::widgets::Installed {
+            manifest: source.inspect().unwrap(),
+            source,
+            enabled: false,
+            position: Default::default(),
+            revision: "12345678".into(),
+        },
+    );
+    assert!(weather.sync(&prefs, true, 1001).0.is_none());
+    prefs.lua_widgets.get_mut(&0).unwrap().enabled = true;
+    assert!(weather.sync(&prefs, false, 1002).0.is_none());
+    let Some(Command::Extended { id, location }) = weather.sync(&prefs, true, 1003).0 else {
+        panic!()
+    };
+    assert!(
+        !weather
+            .accept_response(id + 1, &location.key(), Ok((reading(), json!({}))), 1004)
+            .0
+    );
+    assert!(weather.details.is_none());
+    assert!(
+        weather
+            .accept_response(
+                id,
+                &location.key(),
+                Ok((reading(), json!({"daily":[]}))),
+                1004
+            )
+            .0
+    );
+    assert!(weather.details.is_some());
+    assert!(weather.sync(&prefs, true, 1005).0.is_none());
+    prefs.lua_widgets.clear();
+    assert!(weather.sync(&prefs, true, 1006).0.is_none());
+    assert!(weather.details.is_none());
+}
+
+#[test]
 fn cache_reuse_and_units_do_not_trigger_another_request() {
     let mut weather = Weather {
         cache: Some(cache(1000)),
@@ -168,6 +218,48 @@ fn cold_boot_retries_without_leaving_home_and_recovers_when_network_is_ready() {
             .0
             .is_some()
     );
+}
+
+#[test]
+fn a_saved_temperature_without_forecast_details_uses_the_startup_retries() {
+    let mut preferences = preferences();
+    preferences.show_weather_forecast = true;
+    let mut weather = Weather {
+        cache: Some(cache(1000)),
+        ..Weather::default()
+    };
+    let mut now = 1100;
+    for delay in [10, 20] {
+        let Some(Command::Extended { id, location }) = weather.sync(&preferences, true, now).0
+        else {
+            panic!("Expected a forecast request at {now}");
+        };
+        weather.accept_response(id, &location.key(), Err("network not ready".into()), now);
+        assert!(weather.reading(&place()).is_some());
+        assert!(weather.details.is_none());
+        assert!(
+            weather
+                .sync(&preferences, true, now + delay - 1)
+                .0
+                .is_none()
+        );
+        now += delay;
+    }
+    let Some(Command::Extended { id, location }) = weather.sync(&preferences, true, now).0 else {
+        panic!("Expected a forecast request at {now}");
+    };
+    let forecast = || Ok((reading(), json!({"daily":[]})));
+    weather.accept_response(id, &location.key(), forecast(), now);
+    assert!(weather.details.is_some());
+
+    // Once the details are on screen, a failed refresh keeps the slower retry.
+    now += REFRESH_SECONDS;
+    let Some(Command::Extended { id, location }) = weather.sync(&preferences, true, now).0 else {
+        panic!("Expected a refresh at {now}");
+    };
+    weather.accept_response(id, &location.key(), Err("offline".into()), now);
+    assert!(weather.details.is_some());
+    assert_eq!(weather.next_fetch, now + RETRY_SECONDS);
 }
 
 #[test]

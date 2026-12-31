@@ -46,7 +46,8 @@ function lumaHomePinInput() {
 }
 
 function lumaHomePrepare() {
-  if (lumaHomeEarly || lumaHomeBoot !== 'booting' || lumaHomeTries >= 30) return;
+  if (lumaHomeEarly) return;
+  if (lumaHomeBoot !== 'booting' || lumaHomeTries >= 30) return;
   lumaHomeTries++;
   // ls-hubd routes the call only after its volatile scan at core-boot-done, and an unroutable
   // call gets no reply: ask again on a timer.
@@ -150,7 +151,7 @@ function init() {
   }
 }
 
-// The handler named in the key filter chain (tv-helper/src/home.rs); keys pass through.
+// The handler named in the key filter chain (tv-helper/src/home.rs). Keys pass through.
 // oxlint-disable-next-line no-unused-vars
 function lumaHomeKey() {
   return KeyPolicy.NextPolicy;
