@@ -1883,7 +1883,10 @@ pnpm dev --test-whats-new --preferences "$preview/preferences.json"
 ## Update availability
 
 On interactive desktop or TV startup a separate worker checks
-`https://github.com/ecklf/lg-luma/releases/latest/download/repo.json` once per process automatically.
+`https://github.com/hasl12/lg-luma/releases/latest/download/repo.json` once per process automatically.
+This fork reads its own releases, not upstream's (`ecklf/lg-luma`): upstream versions never raise
+an update notification, and the in-app installer accepts only IPKs from this fork's release assets,
+so it cannot replace the fork's features with an upstream build.
 **Settings → System → Check again** retries on the same worker, with one request in flight at a time.
 It only reads the `com.ecklf.luma` package/manifest version and compares numeric major/minor/patch
 components with the compiled version. Equal, older, malformed or prerelease versions do not offer
